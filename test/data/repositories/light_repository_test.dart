@@ -17,8 +17,23 @@ void main() {
       await h.add(bulb);
       expect(bulb.bound, {0x1000, 0x1300, 0x1303, 0x1304, 0x1203, 0x1204, 0x1206, 0x1207});
       expect(h.single.models.values.every((v) => v), isTrue);
-      expect(h.single.models.keys.toSet(), Models.bindable.keys.toSet());
+      expect(
+        h.single.models.keys.toSet(),
+        Models.bindable.keys.toSet().difference({'hsl', 'hslSetup'}),
+      );
+      expect(h.single.hasHsl, isFalse);
       expect(h.log.text, contains('0x05040000'));
+    });
+
+    test('binds color on a bulb that sends its composition under another page number', () async {
+      final bulb = MockBulb('AA:01', 'BLE Bulb_C010')
+        ..sigModels = [...MockBulb('', '').sigModels, Models.hsl, Models.hslSetup]
+        ..compositionPage = 0xee;
+      final h = await Harness.start(FakeBle([bulb]));
+      await h.add(bulb);
+      expect(bulb.bound, containsAll([Models.hsl, Models.hslSetup, Models.ctlSetup]));
+      expect(h.single.hasHsl, isTrue);
+      expect(h.log.text, isNot(contains('No composition data')));
     });
 
     test('falls back to the light models without composition data', () async {
@@ -159,7 +174,7 @@ void main() {
       expect(h.single.name, 'Desk');
       await h.lights.rename(0x10, ' ');
       expect(h.single.name, 'Desk');
-      await h.lights.remove(0x10);
+      expect(await h.lights.remove(0x10), isTrue);
       expect(bulb.provisioned, isFalse);
       expect(h.all, isEmpty);
     });
@@ -267,6 +282,17 @@ void main() {
       expect(bulbs.map((b) => b.kelvin), everyElement(6500));
     });
 
+    test('the all-lights slider leaves off lights off while others are on', () async {
+      final (h, bulbs) = await threeBulbs();
+      await h.lights.setAllPower(false);
+      await h.lights.setPower(0x10, true);
+      await settle();
+      h.lights.setAll(level: 40);
+      await settle();
+      expect(bulbs.map((b) => b.on), [true, false, false]);
+      expect(h.lights.stateOf(0x11).on, isFalse);
+    });
+
     test('scene recall goes out as one group message', () async {
       final (h, bulbs) = await threeBulbs();
       await h.lights.applyPreset(preset('Relax'));
@@ -283,6 +309,55 @@ void main() {
       expect(bulbs.map((b) => b.kelvin), everyElement(preset('Relax').kelvin));
       // One recall, then a state query (2 messages) per light.
       expect(phoneWrites(bulbs) - before, 1 + 2 * bulbs.length);
+    });
+  });
+
+  group('color', () {
+    Future<(Harness, MockBulb)> colorBulb() async {
+      final bulb = MockBulb('AA:01', 'BLE Bulb_C010')
+        ..sigModels = [...MockBulb('', '').sigModels, Models.hsl, Models.hslSetup];
+      final h = await Harness.start(FakeBle([bulb]));
+      await h.add(bulb);
+      await settle(); // the state read back after setup
+      return (h, bulb);
+    }
+
+    test('a hue switches the light to color, a temperature back to white', () async {
+      final (h, bulb) = await colorBulb();
+      h.lights.setLevel(0x10, hue: 225, saturation: 80);
+      await settle(100);
+      expect([h.single.hue, h.single.saturation, h.single.inColor], [225, 80, true]);
+      expect(bulb.hue, LightRepository.toHue(225));
+      expect((bulb.lightness, bulb.saturation), LightRepository.toHsl(h.single.level, 80));
+      expect(bulb.on, isTrue);
+
+      // Brightness keeps the color.
+      h.lights.setLevel(0x10, level: 50);
+      await settle(100);
+      expect(bulb.hue, LightRepository.toHue(225));
+      expect((bulb.lightness, bulb.saturation), LightRepository.toHsl(50, 80));
+
+      // The bulb reports HSL Lightness; the app still shows its own brightness.
+      await h.lights.queryState(0x10);
+      await settle(100);
+      expect(h.single.level, 50);
+
+      h.lights.setLevel(0x10, kelvin: 4000);
+      await settle(100);
+      expect(h.single.inColor, isFalse);
+      expect(bulb.kelvin, 4000);
+    });
+
+    test('hue maps to the 16-bit HSL range', () {
+      expect([0, 90, 180, 359, 360].map(LightRepository.toHue), [0, 16384, 32768, 65354, 0]);
+    });
+
+    test('full brightness is the full color, not white', () {
+      expect(LightRepository.toHsl(100, 100), (32768, 65535));
+      expect(LightRepository.toHsl(50, 100), (16384, 65535));
+      // Without saturation it is plain white, as bright as the slider says.
+      expect(LightRepository.toHsl(100, 0), (65535, 0));
+      expect(LightRepository.toHsl(50, 0), (32768, 0));
     });
   });
 }

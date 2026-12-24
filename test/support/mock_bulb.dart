@@ -34,6 +34,13 @@ class MockBulb {
   bool on = false;
   int lightness = 30000, kelvin = 3000;
 
+  /// Light HSL hue and saturation (0–65535), for bulbs with [Models.hsl].
+  int hue = 0, saturation = 0;
+
+  /// The page number in Composition Data Status. Some Sengled color firmware
+  /// answers a page 0 request with page 0's data under another number.
+  int compositionPage = 0;
+
   /// Test knobs.
   bool dropFirstSegmented = false;
 
@@ -44,6 +51,9 @@ class MockBulb {
   /// Fail the first proxy connection after provisioning, like Android's
   /// stale GATT cache, unless the caller asks for a fresh service table.
   bool staleGattCacheAfterProvisioning = false;
+
+  /// Connections that fail before one works, like Android's GATT error 133.
+  int failingConnects = 0;
   bool _justProvisioned = false;
 
   final received = <String>[];
@@ -88,6 +98,10 @@ class MockBulb {
   _MockLink? _link;
 
   MeshLink open(MeshService svc, {required bool fresh}) {
+    if (failingConnects > 0) {
+      failingConnects--;
+      throw StateError('Disconnected with status 133 (GATT_ERROR)');
+    }
     if (svc == MeshService.provisioning && provisioned) throw ServiceNotFound();
     if (svc == MeshService.proxy && !provisioned) throw ServiceNotFound();
     if (svc == MeshService.proxy && _justProvisioned) {
@@ -336,7 +350,7 @@ class MockBulb {
     } else if (op == Op.compositionGet && isDev) {
       if (!answersComposition) return;
       _reply(src, [
-        0x02, 0, // opcode, page
+        0x02, compositionPage, // opcode, page
         ...le16(0x0000), ...le16(0x0001), ...le16(0x0001), ...le16(10), ...le16(0x0003),
         ...le16(0), sigModels.length, 1,
         for (final m in sigModels) ...le16(m),
@@ -401,6 +415,14 @@ class MockBulb {
       lightness = u16le(a, 2);
       kelvin = u16le(a, 4);
       on = lightness > 0;
+    } else if (!isDev && (op == Op.hslSet || op == Op.hslSetUnack) && _accepts(Models.hsl, dst)) {
+      lightness = u16le(a, 2);
+      hue = u16le(a, 4);
+      saturation = u16le(a, 6);
+      on = lightness > 0;
+      if (op == Op.hslSet) {
+        _reply(src, [0x82, 0x78, ...le16(lightness), ...le16(hue), ...le16(saturation)]);
+      }
     }
   }
 
@@ -481,8 +503,36 @@ class FakeBle implements BleService {
     }
   }
 
+  bool _ready = true;
+  final _readyChanges = StreamController<bool>.broadcast(); // ignore: close_sinks
+  int settingsOpened = 0;
+
+  /// Turns the simulated Bluetooth off or on.
+  void setReady(bool ready) {
+    if (ready == _ready) return;
+    _ready = ready;
+    _readyChanges.add(ready);
+  }
+
   @override
-  Future<void> ensureReady() async {}
+  Future<void> ensureReady() async {
+    if (!_ready) {
+      throw BluetoothUnavailable('Bluetooth is off.', BluetoothUnavailableReason.off);
+    }
+  }
+
+  @override
+  Stream<bool> get readyChanges => _readyChanges.stream;
+
+  @override
+  Future<void> openSettings() async {
+    settingsOpened++;
+  }
+
+  /// Keeps each scan open after its first list until [stopScan], like a
+  /// platform scan that has not timed out yet.
+  bool scansStayOpen = false;
+  Completer<void>? _openScan;
 
   @override
   Stream<List<FoundBulb>> scan(Set<MeshService> services, {Duration? timeout}) async* {
@@ -499,10 +549,15 @@ class FakeBle implements BleService {
         if (services.contains(b.advertises))
           FoundBulb(b.id, b.name, b.rssi, b.advertises, proxyData: b.proxyAdvert()),
     ]..sort((a, b) => b.rssi - a.rssi);
+    if (scansStayOpen) await (_openScan = Completer<void>()).future;
   }
 
   @override
-  Future<void> stopScan() async {}
+  Future<void> stopScan() async {
+    final open = _openScan;
+    _openScan = null;
+    if (open != null && !open.isCompleted) open.complete();
+  }
 
   @override
   Future<MeshLink> connect(String id, MeshService service, {bool fresh = false}) async {

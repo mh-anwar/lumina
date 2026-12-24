@@ -10,6 +10,7 @@ import 'package:luminar/data/services/home_store.dart';
 import 'package:luminar/data/services/mesh_proxy_service.dart';
 import 'package:luminar/domain/models/home.dart';
 import 'package:luminar/domain/models/light.dart';
+import 'package:luminar/domain/models/preset.dart';
 
 /// The single source of truth for the home: network keys, lights and
 /// scene names. Persists every change and hands out sequence numbers.
@@ -43,7 +44,7 @@ class HomeRepository extends ChangeNotifier implements MeshKeyring {
     await _replace(h ?? _create());
   }
 
-  /// Replaces the whole home (restore, start over) and saves it at once.
+  /// Replaces the whole home (restore, forget all) and saves it at once.
   Future<void> _replace(Home h) async {
     _home = h;
     _netKeys = NetKeys.derive(hex(h.netKey), hex(h.appKey));
@@ -91,6 +92,14 @@ class HomeRepository extends ChangeNotifier implements MeshKeyring {
   Future<void> removeLight(int addr) =>
       update((h) => h.copyWith(lights: [...h.lights.where((l) => l.addr != addr)]));
 
+  /// Adds [preset], replacing any of the user's presets with its name.
+  Future<void> savePreset(Preset preset) => update(
+    (h) => h.copyWith(presets: [...h.presets.where((p) => p.name != preset.name), preset]),
+  );
+
+  Future<void> removePreset(String name) =>
+      update((h) => h.copyWith(presets: [...h.presets.where((p) => p.name != name)]));
+
   // ---------- persistence ----------
 
   Future<void>? _saving;
@@ -133,7 +142,7 @@ class HomeRepository extends ChangeNotifier implements MeshKeyring {
   Future<void> restore(String code) => _replace(Home.fromBackupCode(code));
 
   /// Forgets every light and starts a new network.
-  Future<void> startOver() => _replace(_create());
+  Future<void> forgetAll() => _replace(_create());
 
   // ---------- MeshKeyring ----------
 

@@ -19,7 +19,7 @@ void main() {
     expect(vm.scanning, isTrue);
     await settle();
     expect(vm.found.map((b) => b.name), ['BLE Bulb_A9CB', 'BLE Bulb_7B2E']);
-    expect(vm.scanning, isFalse);
+    expect(vm.scanning, isTrue, reason: 'keeps looking until the sheet closes');
     expect(vm.error, isNull);
     await vm.stop();
     vm.dispose();
@@ -63,6 +63,24 @@ void main() {
     vm.scan();
     await settle();
     expect(labels, {'Nearby'});
+    vm.dispose();
+  });
+
+  test('drops a bulb that a whole scan did not hear', () async {
+    final gone = MockBulb('AA:02', 'BLE Bulb_A9CB');
+    final ble = FakeBle([MockBulb('AA:01', 'BLE Bulb_7B2E'), gone]);
+    final h = await Harness.start(ble);
+    final vm = AddLightViewModel(
+      provisioning: h.provisioning,
+      rescanPause: const Duration(milliseconds: 10),
+    );
+    vm.scan();
+    await settle();
+    expect(vm.found, hasLength(2));
+    ble.bulbs.remove(gone);
+    await settle();
+    expect(vm.found.map((b) => b.name), ['BLE Bulb_7B2E']);
+    await vm.stop();
     vm.dispose();
   });
 

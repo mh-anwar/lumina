@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:dart_debounce_throttle/dart_debounce_throttle.dart';
 import 'package:flutter/foundation.dart';
@@ -46,6 +47,9 @@ class LightRepository extends ChangeNotifier {
   final _replies = <int, int>{};
   final _queryTimers = <Timer>{};
 
+  /// Lights marked not responding that a command just asked again.
+  final _rechecking = <int>{};
+
   static int toLightness(int pct) => (pct.clamp(1, 100) / 100 * 65535).round();
 
   List<Light> get _ready => _home.home.ready;
@@ -75,7 +79,7 @@ class LightRepository extends ChangeNotifier {
     final lightness = st.lightness;
     if (lightness != null) {
       if (lightness > 0) {
-        level = (lightness / 65535 * 100).round().clamp(1, 100);
+        level = _toLevel(l, lightness);
       } else {
         // Lightness 0 means off, whichever model reported it.
         on = false;
@@ -87,6 +91,7 @@ class LightRepository extends ChangeNotifier {
     final k = st.kelvin;
     if (k != null && k >= 800 && k <= 20000) kelvin = k.clamp(minKelvin, maxKelvin);
     _replies[src] = (_replies[src] ?? 0) + 1;
+    _rechecking.remove(src);
     _setState(src, (s) => s.copyWith(on: on, known: true, responding: true));
     if (l.wasReset) {
       // It answers with our keys after all (for example, set up again in
@@ -240,6 +245,7 @@ class LightRepository extends ChangeNotifier {
     late final Timer timer;
     timer = Timer(timings.configReply, () {
       _queryTimers.remove(timer);
+      _rechecking.remove(addr);
       if ((_replies[addr] ?? 0) == heard && _proxy.isOpen) {
         _setState(addr, (s) => s.copyWith(responding: false));
         notifyListeners();
@@ -263,24 +269,56 @@ class LightRepository extends ChangeNotifier {
 
   // ---------- control ----------
 
-  /// The model and message that set [l] to its level and temperature.
-  static (String, List<int>)? _levelMsg(Light l, int tid) => l.hasCtl
+  /// Hue in degrees to Light HSL Hue (0–65535).
+  static int toHue(int degrees) => ((degrees % 360) / 360 * 65536).round() % 65536;
+
+  /// Brightness and saturation in percent to Light HSL Lightness and
+  /// Saturation (0–65535).
+  ///
+  /// The app's brightness goes from black to the full color, but HSL
+  /// Lightness goes on from there to white: a pure color is brightest at half.
+  static (int lightness, int saturation) toHsl(int level, int saturation) {
+    final v = level.clamp(1, 100) / 100, s = saturation.clamp(0, 100) / 100;
+    final l = v * (1 - s / 2);
+    final sl = l >= 1 ? 0.0 : (v - l) / math.min(l, 1 - l);
+    return ((l * 65535).round(), (sl * 65535).round().clamp(0, 65535));
+  }
+
+  /// The brightness, in percent, of [l] when it reports [lightness]. Undoes
+  /// [toHsl] for a light in color.
+  static int _toLevel(Light l, int lightness) {
+    final full = l.inColor ? 1 - l.saturation / 200 : 1.0;
+    return (lightness / 65535 / full * 100).round().clamp(1, 100);
+  }
+
+  static (String, List<int>) _colorMsg(Light l, int tid) {
+    final (lightness, saturation) = toHsl(l.level, l.saturation);
+    return ('hsl', Msg.hslSet(lightness, toHue(l.hue ?? 0), saturation, tid));
+  }
+
+  /// The model and message that set [l] to its level and its color or white.
+  static (String, List<int>)? _levelMsg(Light l, int tid) => l.inColor
+      ? _colorMsg(l, tid)
+      : l.hasCtl
       ? ('ctl', Msg.ctlSet(toLightness(l.level), l.kelvin, tid))
       : l.hasLightness
       ? ('lightness', Msg.lightnessSet(toLightness(l.level), tid))
       : null;
 
   /// Sends each light the message [build] makes for it, through the All
-  /// lights group where the light's model is subscribed.
+  /// lights group where the light's model is subscribed. With [viaGroup]
+  /// false each light gets its own message, so lights left out of [lights]
+  /// aren't changed by a group message.
   Future<void> _sendToAll(
     List<Light> lights,
-    (String, List<int>)? Function(Light l, int tid) build,
-  ) => _safe(() async {
+    (String, List<int>)? Function(Light l, int tid) build, {
+    bool viaGroup = true,
+  }) => _safe(() async {
     final tid = _proxy.nextTid();
     await _proxy.sendEach(allLightsGroup, [
       for (final l in lights)
         if (build(l, tid) case (final model, final access))
-          (addr: l.addr, access: access, subscribed: l.groupModels.contains(model)),
+          (addr: l.addr, access: access, subscribed: viaGroup && l.groupModels.contains(model)),
     ]);
   });
 
@@ -288,6 +326,14 @@ class LightRepository extends ChangeNotifier {
     _setState(addr, (s) => s.copyWith(on: on));
     notifyListeners();
     await _safe(() => _proxy.send(addr, Msg.onOffSet(on, _proxy.nextTid())));
+    await _recheck(addr);
+  }
+
+  /// Asks a light marked not responding for its state again after a
+  /// command, so the mark clears once it answers. One query at a time.
+  Future<void> _recheck(int addr) async {
+    if (stateOf(addr).responding || !_rechecking.add(addr)) return;
+    await queryState(addr);
   }
 
   /// Turns every light off if any is on, otherwise on.
@@ -308,31 +354,71 @@ class LightRepository extends ChangeNotifier {
   final _perLight = <int, ThrottleDebouncer>{};
   late final _allThrottle = ThrottleDebouncer(duration: timings.throttle);
 
-  Future<void> _sendLevelAll() => _sendToAll(_ready, _levelMsg);
+  /// The lights the all-lights sliders change: the ones that are on, or
+  /// every light when none are, so a slider never turns on a light that was
+  /// off while others are on.
+  List<Light> get _sliderTargets {
+    final on = [
+      for (final l in _ready)
+        if (stateOf(l.addr).on) l,
+    ];
+    return on.isEmpty ? _ready : on;
+  }
 
-  Light _withLevel(Light l, int? level, int? kelvin) => l.copyWith(
+  /// Sends [addrs] their current brightness and look, read when sending so
+  /// the latest slider value goes out.
+  Future<void> _sendLevelAll(Set<int> addrs) {
+    final lights = [
+      for (final l in _ready)
+        if (addrs.contains(l.addr)) l,
+    ];
+    return _sendToAll(lights, _levelMsg, viaGroup: lights.length == _ready.length);
+  }
+
+  /// [l] with a new brightness and/or look. A temperature switches it to
+  /// white; a hue switches it to color.
+  Light _withLevel(Light l, int? level, int? kelvin, {int? hue, int? saturation}) => l.copyWith(
     level: level?.clamp(1, 100) ?? l.level,
     kelvin: kelvin?.clamp(minKelvin, maxKelvin) ?? l.kelvin,
+    hue: hue != null && l.hasHsl
+        ? hue % 360
+        : kelvin != null
+        ? null
+        : l.hue,
+    saturation: saturation?.clamp(0, 100) ?? l.saturation,
   );
 
-  /// Updates one light's brightness and/or temperature (from a slider).
-  void setLevel(int addr, {int? level, int? kelvin}) {
-    unawaited(_home.updateLight(addr, (l) => _withLevel(l, level, kelvin)));
+  /// Updates one light's brightness, temperature or color (from a slider).
+  /// With [send] false only the light's state changes.
+  void setLevel(int addr, {int? level, int? kelvin, int? hue, int? saturation, bool send = true}) {
+    unawaited(
+      _home.updateLight(
+        addr,
+        (l) => _withLevel(l, level, kelvin, hue: hue, saturation: saturation),
+      ),
+    );
     _setState(addr, (s) => s.copyWith(on: true));
     notifyListeners();
+    if (send) _sendLevel(addr);
+  }
+
+  /// Sends the light's current brightness and look, throttled.
+  void _sendLevel(int addr) {
     _perLight
         .putIfAbsent(addr, () => ThrottleDebouncer(duration: timings.throttle))
         .call(
           () => _safe(() async {
             final l = _home.home.lightAt(addr);
             final m = l == null ? null : _levelMsg(l, _proxy.nextTid());
-            if (m != null) await _proxy.send(addr, m.$2);
+            if (m == null) return;
+            await _proxy.send(addr, m.$2);
+            await _recheck(addr);
           }),
         );
   }
 
-  Future<void> _setAllLevels(int? level, int? kelvin) {
-    final addrs = {for (final l in _ready) l.addr};
+  Future<void> _setAllLevels(List<Light> lights, int? level, int? kelvin) {
+    final addrs = {for (final l in lights) l.addr};
     for (final a in addrs) {
       _setState(a, (s) => s.copyWith(on: true));
     }
@@ -346,15 +432,20 @@ class LightRepository extends ChangeNotifier {
     );
   }
 
-  /// Updates every light's brightness and/or temperature (from a slider).
-  void setAll({int? level, int? kelvin}) {
-    unawaited(_setAllLevels(level, kelvin));
-    _allThrottle.call(_sendLevelAll);
+  /// Updates the brightness and/or temperature of the lights that are on, or
+  /// of every light when all are off or [every] is set (a scene preview).
+  /// With [send] false only the lights' state changes.
+  void setAll({int? level, int? kelvin, bool send = true, bool every = false}) {
+    final targets = every ? _ready : _sliderTargets;
+    unawaited(_setAllLevels(targets, level, kelvin));
+    final addrs = {for (final l in targets) l.addr};
+    if (send) _allThrottle.call(() => _sendLevelAll(addrs));
   }
 
+  /// Turns every light on with [p]'s look.
   Future<void> applyPreset(Preset p) async {
-    unawaited(_setAllLevels(p.level, p.kelvin));
-    await _sendLevelAll();
+    unawaited(_setAllLevels(_ready, p.level, p.kelvin));
+    await _sendLevelAll({for (final l in _ready) l.addr});
   }
 
   // ---------- manage ----------
@@ -365,27 +456,36 @@ class LightRepository extends ChangeNotifier {
     await _home.updateLight(addr, (l) => l.copyWith(name: n));
   }
 
-  /// Resets the bulb (if connected) and forgets it.
-  Future<void> remove(int addr) async {
-    if (_proxy.isOpen) {
-      try {
-        await _proxy.ask(
-          addr,
-          Msg.nodeReset(),
-          (s, a) => s == addr && opcodeOf(a) == Op.nodeResetStatus,
-          device: true,
-          tries: 2,
-          timeout: const Duration(seconds: 2),
-        );
-      } catch (e) {
-        _log.add('Reset failed: $e');
-      }
+  /// Resets the bulb and forgets it. Returns false, and keeps the light, if
+  /// the bulb did not acknowledge the reset (or there is no connection);
+  /// [forget] then removes it anyway.
+  Future<bool> remove(int addr) async {
+    if (!_proxy.isOpen) return false;
+    Uint8List? reply;
+    try {
+      reply = await _proxy.ask(
+        addr,
+        Msg.nodeReset(),
+        (s, a) => s == addr && opcodeOf(a) == Op.nodeResetStatus,
+        device: true,
+        tries: 2,
+        timeout: timings.nodeReset,
+      );
+    } catch (e) {
+      _log.add('Reset failed: $e');
     }
+    if (reply == null) return false;
+    await forget(addr);
+    return true;
+  }
+
+  /// Forgets the light without resetting the bulb.
+  Future<void> forget(int addr) async {
     _states.remove(addr);
     await _home.removeLight(addr);
   }
 
-  /// Forgets every light's reported state (after restore or start over).
+  /// Forgets every light's reported state (after a restore or forgetting all lights).
   void resetStates() {
     _states.clear();
     notifyListeners();

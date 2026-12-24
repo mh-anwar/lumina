@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:luminar/domain/models/home.dart';
 import 'package:luminar/domain/models/light.dart';
+import 'package:luminar/domain/models/preset.dart';
 
 void main() {
   const netKey = '00112233445566778899aabbccddeeff';
@@ -64,6 +65,32 @@ void main() {
     expect(h2.lightAt(0x12), isNull);
   });
 
+  test('saves the user\'s presets, and leaves them out when there are none', () {
+    const h = Home(
+      netKey: netKey,
+      appKey: appKey,
+      presets: [Preset('Dinner', 40, 2900), Preset('Work', 95, 5000)],
+    );
+    final back = Home.fromBackupCode(h.toBackupCode());
+    expect(back.presets, h.presets);
+    expect(const Home(netKey: netKey, appKey: appKey).toJson(), isNot(contains('presets')));
+  });
+
+  test('skips presets it cannot read and clamps the rest', () {
+    final h = Home.fromJson({
+      'netKey': netKey,
+      'appKey': appKey,
+      'lights': <Object>[],
+      'presets': [
+        {'name': 'Bright', 'level': 400, 'kelvin': 9000},
+        {'name': '  ', 'level': 50, 'kelvin': 3000},
+        {'level': 50},
+        'nope',
+      ],
+    });
+    expect(h.presets, [const Preset('Bright', 100, maxKelvin)]);
+  });
+
   group('Light', () {
     test('lights grouped by an older build still need their scene model', () {
       final l = Light.fromJson({
@@ -86,6 +113,14 @@ void main() {
       final h = const Home(netKey: netKey, appKey: appKey, lights: [l]);
       expect(h.ready, isEmpty);
       expect(h.copyWith(lights: [l.copyWith(wasReset: false)]).ready, hasLength(1));
+    });
+
+    test('saves a color, and leaves it out for white', () {
+      const lamp = Light(addr: 0x10, name: 'Lamp', devKey: 'a1a2a3a4a5a6a7a8a9aaabacadaeafb0');
+      expect(lamp.toJson(), isNot(contains('hue')));
+      final red = lamp.copyWith(hue: 350, saturation: 60);
+      expect(Light.fromJson(red.toJson()), red);
+      expect(Light.fromJson({...red.toJson(), 'hue': 370, 'saturation': 140}).hue, 10);
     });
 
     test('clamps level and temperature from JSON', () {

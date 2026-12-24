@@ -1,5 +1,7 @@
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:luminar/data/repositories/connection_repository.dart';
+import 'package:luminar/data/services/ble/ble_service.dart';
 import 'package:luminar/data/services/home_store.dart';
 import 'package:luminar/domain/models/light.dart';
 
@@ -142,12 +144,26 @@ void main() {
     expect(h2.connection.deviceId, 'AA:01');
   });
 
+  test('tries a bulb again when Android fails the first connections', () async {
+    final bulb = MockBulb('AA:01', 'BLE Bulb_7B2E');
+    final h = await Harness.start(FakeBle([bulb]));
+    await h.add(bulb);
+    await h.connection.disconnect();
+    bulb.failingConnects = 2;
+    expect(await h.connection.connect(), isA<Connected>());
+    bulb.failingConnects = 3;
+    await h.connection.disconnect();
+    expect(await h.connection.connect(), isA<ConnectFailed>());
+  });
+
   test('emits dropped when the link goes away, not on disconnect', () async {
     final bulb = MockBulb('AA:01', 'BLE Bulb_7B2E');
     final h = await Harness.start(FakeBle([bulb]));
     await h.add(bulb);
     var drops = 0;
     h.connection.dropped.listen((_) => drops++);
+    // In the background, so the app doesn't reconnect by itself.
+    await h.vm.lifecycleChanged(AppLifecycleState.paused);
     bulb.dropConnection();
     await settle();
     expect(drops, 1);
@@ -157,5 +173,51 @@ void main() {
     await h.connection.disconnect();
     await settle();
     expect(drops, 1);
+  });
+
+  test('connects by itself when Bluetooth is turned on', () async {
+    final bulb = MockBulb('AA:01', 'BLE Bulb_7B2E');
+    final ble = FakeBle([bulb]);
+    final h = await Harness.start(ble);
+    await h.vm.start();
+    await h.add(bulb);
+    await h.connection.disconnect();
+    ble.setReady(false);
+
+    final r = await h.connection.connect();
+    expect((r as BluetoothOff).reason, BluetoothUnavailableReason.off);
+    ble.setReady(true);
+    await settle(200);
+    expect(h.connection.isConnected, isTrue);
+    h.vm.dispose();
+  });
+
+  test('does not stop an Add a light scan, and connects after it', () async {
+    final ours = MockBulb('AA:01', 'BLE Bulb_7B2E'), fresh = MockBulb('AA:02', 'BLE Bulb_A9CC');
+    final ble = FakeBle([ours, fresh]);
+    final h = await Harness.start(ble);
+    await h.add(ours);
+    await h.connection.disconnect();
+
+    ble.scansStayOpen = true;
+    var scanDone = false;
+    final found = <String>[];
+    final sub = h.provisioning.scan().listen(
+      (list) => found.addAll(list.map((b) => b.id)),
+      onDone: () => scanDone = true,
+    );
+    await settle();
+    final scans = ble.scans;
+    expect(await h.connection.connect(), isA<ConnectBusy>());
+    expect(ble.scans, scans, reason: 'no scan of its own');
+    expect(scanDone, isFalse, reason: 'the Add a light scan keeps going');
+    expect(found, ['AA:02']);
+
+    await h.provisioning.stopScan();
+    await settle();
+    expect(scanDone, isTrue);
+    ble.scansStayOpen = false;
+    expect(await h.connection.connect(), isA<Connected>());
+    await sub.cancel();
   });
 }
