@@ -254,7 +254,11 @@ Future<bool> showRestoreDialog(BuildContext context, HomeViewModel viewModel) as
     ),
   );
   if (ok != true) return false;
-  return viewModel.restore(text.text);
+  final restored = await viewModel.restore(text.text);
+  if (!restored && context.mounted && viewModel.loaded) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(viewModel.status)));
+  }
+  return restored;
 }
 
 /// Settings rows on one rounded surface.

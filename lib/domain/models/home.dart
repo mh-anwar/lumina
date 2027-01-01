@@ -76,6 +76,13 @@ abstract class Home with _$Home {
         final int v => v,
         _ => fallback,
       };
+      final parsed = <Light>[];
+      for (final entry in lights) {
+        if (entry is! Map) throw const FormatException('Invalid light');
+        final light = Light.fromJson(entry.cast<String, Object?>());
+        if (!_key.hasMatch(light.devKey)) throw const FormatException('Invalid device key');
+        parsed.add(light);
+      }
       return Home(
         netKey: netKey,
         appKey: appKey,
@@ -83,10 +90,7 @@ abstract class Home with _$Home {
         src: intOr('src', 0x0001),
         seq: intOr('seq', 1),
         nextAddr: intOr('nextAddr', 0x0010),
-        lights: [
-          for (final l in lights)
-            if (l is Map) Light.fromJson(l.cast<String, Object?>()),
-        ],
+        lights: parsed,
         scenes: switch (j['scenes']) {
           final Map<Object?, Object?> m => {
             for (final e in m.entries) ?int.tryParse('${e.key}'): '${e.value}',
@@ -133,6 +137,11 @@ abstract class Home with _$Home {
     final j = jsonDecode(utf8.decode(base64.decode(raw)));
     if (j is! Map) throw const FormatException('Not a backup code');
     final h = Home.fromJson(j.cast<String, Object?>());
+    if ((j.containsKey('seq') && j['seq'] is! int) ||
+        h.seq < 0 ||
+        h.seq > 0xffffff - restoreSeqMargin) {
+      throw const FormatException('Invalid backup sequence number');
+    }
     return h.copyWith(seq: h.seq + restoreSeqMargin);
   }
 }

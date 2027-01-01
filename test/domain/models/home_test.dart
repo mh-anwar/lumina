@@ -45,6 +45,25 @@ void main() {
       utf8.encode(jsonEncode({'netKey': 'abcd', 'appKey': appKey, 'lights': <Object>[]})),
     );
     expect(() => Home.fromBackupCode(shortKey), throwsFormatException);
+    const home = Home(netKey: netKey, appKey: appKey);
+    for (final seq in [-1, 0xffffff]) {
+      expect(
+        () => Home.fromBackupCode(home.copyWith(seq: seq).toBackupCode()),
+        throwsFormatException,
+      );
+    }
+    for (final badLight in [
+      null,
+      {'addr': 16, 'devKey': 'ab' * 15},
+    ]) {
+      final data = {
+        'netKey': netKey,
+        'appKey': appKey,
+        'lights': [badLight],
+      };
+      final code = base64.encode(utf8.encode(jsonEncode(data)));
+      expect(() => Home.fromBackupCode(code), throwsFormatException);
+    }
   });
 
   test('saves scene names', () {

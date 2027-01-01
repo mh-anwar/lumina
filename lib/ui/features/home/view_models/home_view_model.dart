@@ -231,7 +231,15 @@ class HomeViewModel extends ChangeNotifier {
   /// Loads the home, starts answering widget taps, and connects if there
   /// are lights.
   Future<void> start() async {
-    if (!loaded) await _home.load();
+    if (!loaded) {
+      _say('');
+      try {
+        await _home.load();
+      } catch (_) {
+        _say('Could not open your saved lights. Unlock your phone and try again.', error: true);
+        return;
+      }
+    }
     _widgetSub ??= _widgets.listen().listen((r) async => r.reply(await runWidgetAction(r.action)));
     _syncWidgets();
     if (lights.isNotEmpty) {
@@ -806,11 +814,21 @@ class HomeViewModel extends ChangeNotifier {
       return false;
     }
     await _connection.disconnect();
-    await _home.restore(code);
+    final recovering = !loaded;
+    try {
+      await _home.restore(code);
+    } catch (_) {
+      _say('Could not save your backup. Try again.', error: true);
+      return false;
+    }
     _lights.resetStates();
     final n = lights.length;
     // Connect straight away; if that fails, its message says why.
-    await connect();
+    if (recovering) {
+      await start();
+    } else {
+      await connect();
+    }
     if (isConnected) _say('Restored $n light${n == 1 ? '' : 's'}.');
     return true;
   }
@@ -826,7 +844,12 @@ class HomeViewModel extends ChangeNotifier {
       }
     }
     await _connection.disconnect();
-    await _home.forgetAll();
+    try {
+      await _home.forgetAll();
+    } catch (_) {
+      _say('Could not save the new network. Try again.', error: true);
+      return;
+    }
     _lights.resetStates();
     _say('All lights forgotten.');
   }

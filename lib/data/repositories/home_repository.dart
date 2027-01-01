@@ -31,26 +31,36 @@ class HomeRepository extends ChangeNotifier implements MeshKeyring {
   static Home _create() => Home(netKey: toHex(randomBytes(16)), appKey: toHex(randomBytes(16)));
 
   Future<void> load() async {
-    Home? h;
-    try {
-      final raw = await _store.load();
-      if (raw != null) {
-        final j = jsonDecode(raw);
-        if (j is Map) h = Home.fromJson(j.cast<String, Object?>());
-      }
-    } catch (e) {
-      _log.add('Could not read saved lights: $e');
+    final raw = await _store.load();
+    if (raw == null) {
+      await _replace(_create());
+      return;
     }
-    await _replace(h ?? _create());
+    // A locked keystore or damaged record is not a first launch.
+    final j = jsonDecode(raw);
+    if (j is! Map) throw const FormatException('Invalid home');
+    _activate(Home.fromJson(j.cast<String, Object?>()));
   }
 
-  /// Replaces the whole home (restore, forget all) and saves it at once.
+  bool _replacing = false;
+
   Future<void> _replace(Home h) async {
+    if (_replacing) throw StateError('Already replacing home');
+    _replacing = true;
+    try {
+      await _saving;
+      await _store.save(jsonEncode(h.toJson()));
+      _activate(h);
+    } finally {
+      _replacing = false;
+    }
+  }
+
+  void _activate(Home h) {
     _home = h;
     _netKeys = NetKeys.derive(hex(h.netKey), hex(h.appKey));
     _syncDevKeys();
     _seq = h.seq;
-    await _saveNow();
     notifyListeners();
   }
 
@@ -62,6 +72,7 @@ class HomeRepository extends ChangeNotifier implements MeshKeyring {
 
   /// Applies [change] to the home, then saves and notifies.
   Future<void> update(Home Function(Home h) change) {
+    if (_replacing) throw StateError('Replacing home');
     final before = home;
     _home = change(before);
     if (!identical(before.lights, home.lights)) _syncDevKeys();
@@ -126,8 +137,8 @@ class HomeRepository extends ChangeNotifier implements MeshKeyring {
   Future<void> _saveNow() async {
     try {
       await _store.save(jsonEncode(home.toJson()));
-    } catch (e) {
-      _log.add('Save failed: $e');
+    } catch (_) {
+      _log.add('Could not save lights.');
     }
   }
 
@@ -139,7 +150,19 @@ class HomeRepository extends ChangeNotifier implements MeshKeyring {
   }
 
   /// Replaces the home with a backup. Throws [FormatException] if invalid.
-  Future<void> restore(String code) => _replace(Home.fromBackupCode(code));
+  Future<void> restore(String code) {
+    var incoming = Home.fromBackupCode(code);
+    // Reusing a backup on this phone must not rewind its reservation.
+    final current = _home;
+    if (current != null &&
+        current.netKey.toLowerCase() == incoming.netKey.toLowerCase() &&
+        current.src == incoming.src &&
+        current.iv == incoming.iv &&
+        current.seq > incoming.seq) {
+      incoming = incoming.copyWith(seq: current.seq);
+    }
+    return _replace(incoming);
+  }
 
   /// Forgets every light and starts a new network.
   Future<void> forgetAll() => _replace(_create());
@@ -167,6 +190,7 @@ class HomeRepository extends ChangeNotifier implements MeshKeyring {
   /// a crash can never make SEQ go backwards.
   @override
   int nextSeq() {
+    if (_replacing) throw StateError('Replacing home');
     final s = _seq++;
     if (s > 0xffffff) throw StateError('Sequence numbers exhausted');
     if (_seq > home.seq) {
