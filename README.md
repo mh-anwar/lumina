@@ -50,8 +50,13 @@ If a bulb gets reset with its light switch later, its tile says **Was reset**. T
 
 **Settings → Back up lights** gives you a `LAMPLIGHT1:` code. Keep it somewhere private, like a password manager: it holds your network keys. **Restore from backup** on another phone brings your lights back. Codes from the Lamplight web app work too.
 
+Before changing phones, make a fresh backup. Keep your old phone until you have switched a light on and off from the new one. Avoid controlling the same mesh from both phones.
+
+<img src="docs/screenshots/restore-light.png" width="240" alt="Restore from backup dialog with an empty code field.">
+
 ## Troubleshooting
 
+- **Cannot open saved lights:** unlock your phone and tap **Try again**. Keep the app installed and do not clear its data. If you have a recent backup, **Restore from backup** replaces the saved lights on this phone.
 - **No lights found:** make sure the bulbs have power and you're close to one of them. Close nRF Mesh or other light apps, which can hold the connection.
 - **A bulb doesn't show under Add a light:** it's still set up somewhere else. Reset it (five quick off/on cycles).
 - **Something else:** **Settings → Activity log** shows every message to and from the bulbs. **Share** sends it wherever you like.
@@ -108,6 +113,8 @@ dart run flutter_native_splash:create
 `flutter build ios --no-codesign` checks that it builds. To run it on an iPhone, open `ios/Runner.xcworkspace` in Xcode and pick your team under **Signing & Capabilities**. The iOS Simulator has no Bluetooth.
 
 </details>
+
+See the [Android distribution checklist](docs/distribution.md) for F-Droid and Google Play.
 
 ## License
 

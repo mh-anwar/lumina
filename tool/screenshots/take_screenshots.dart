@@ -27,12 +27,18 @@ const _phone = Size(390, 844);
 const _pixelRatio = 2.0;
 
 /// Widget tests draw icon fonts as boxes unless the font is loaded.
-Future<void> _loadMaterialIcons() async {
+Future<void> _loadFonts() async {
   final root = Platform.environment['FLUTTER_ROOT'];
   final font = File('$root/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf');
   final loader = FontLoader('MaterialIcons')
     ..addFont(Future.value(ByteData.sublistView(font.readAsBytesSync())));
   await loader.load();
+
+  // Flutter tests otherwise render the backup field's monospace hint as boxes.
+  final mono = File(Platform.environment['MONOSPACE_FONT'] ?? 'google_fonts/Figtree-Regular.ttf');
+  final hint = FontLoader('monospace')
+    ..addFont(Future.value(ByteData.sublistView(mono.readAsBytesSync())));
+  await hint.load();
 }
 
 Future<void> _shot(WidgetTester tester, String name) async {
@@ -56,7 +62,7 @@ void main() {
   GoogleFonts.config.allowRuntimeFetching = false;
   debugPrint = (String? message, {int? wrapWidth}) {};
 
-  setUpAll(_loadMaterialIcons);
+  setUpAll(_loadFonts);
 
   for (final brightness in Brightness.values) {
     final theme = brightness.name;
@@ -140,6 +146,11 @@ void main() {
       await tester.tap(find.byTooltip('Settings'));
       await _wait(tester);
       await _shot(tester, 'settings-$theme');
+      await tester.tap(find.text('Restore from backup'));
+      await _wait(tester);
+      await _shot(tester, 'restore-$theme');
+      await tester.tap(find.text('Cancel'));
+      await _wait(tester);
       await tester.pageBack();
       await _wait(tester);
       await tester.runAsync(deps.homeViewModel.disconnect);
