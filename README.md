@@ -71,7 +71,7 @@ flutter test tool/screenshots/take_screenshots.dart   # regenerates docs/screens
 
 After changing a `freezed` model, run `dart run build_runner build --delete-conflicting-outputs` and commit the generated files.
 
-CI checks formatting, analysis, tests and generated code on every push to `main`, and uploads screenshots of the app as a build artifact.
+CI checks formatting, analysis, tests and generated code and builds a debug APK on pull requests to `main` and on code pushes there, and uploads screenshots of the app as a build artifact.
 
 ### Layout
 
