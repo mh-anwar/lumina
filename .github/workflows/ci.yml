@@ -1,8 +1,8 @@
 name: CI
 
-# Runs once per change, after it lands on main: merge first, then fix
-# whatever this finds in a follow-up.
 on:
+  pull_request:
+    branches: [main]
   push:
     branches: [main]
     # Docs and screenshots don't change the app.
@@ -25,9 +25,14 @@ jobs:
   test:
     runs-on: ubuntu-latest
     # A hanging test fails the run instead of holding it for hours.
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
 
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
         with:
@@ -49,6 +54,9 @@ jobs:
       - name: Run tests
         if: ${{ !cancelled() }}
         run: flutter test --timeout 2m
+
+      - name: Build Android APK
+        run: flutter build apk --debug
 
       # Regenerates the freezed code and prints any difference to commit.
       - name: Check generated code
