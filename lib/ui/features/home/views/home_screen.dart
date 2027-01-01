@@ -49,6 +49,31 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return ListenableBuilder(
       listenable: c,
       builder: (context, _) {
+        if (!c.loaded && c.statusIsError) {
+          return Scaffold(
+            body: SafeArea(
+              child: Center(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(32),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.lock_outline_rounded, size: 40),
+                      const SizedBox(height: 16),
+                      Text(c.status, textAlign: TextAlign.center),
+                      const SizedBox(height: 24),
+                      FilledButton(onPressed: c.start, child: const Text('Try again')),
+                      TextButton(
+                        onPressed: () => showRestoreDialog(context, c),
+                        child: const Text('Restore from backup'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        }
         if (!c.loaded) {
           return const Scaffold(body: Center(child: CircularProgressIndicator()));
         }

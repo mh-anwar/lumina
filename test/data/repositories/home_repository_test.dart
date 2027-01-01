@@ -7,6 +7,22 @@ import 'package:lumina/domain/models/home.dart';
 import '../../support/harness.dart';
 import '../../support/mock_bulb.dart';
 
+class _LockedStore extends MemoryHomeStore {
+  bool locked = false;
+
+  @override
+  Future<String?> load() async {
+    if (locked) throw StateError('locked');
+    return super.load();
+  }
+
+  @override
+  Future<void> save(String json) async {
+    if (locked) throw StateError('locked');
+    await super.save(json);
+  }
+}
+
 void main() {
   test('SEQ never goes backwards across restarts', () async {
     final bulb = MockBulb('AA:01', 'BLE Bulb_7B2E');
@@ -38,10 +54,43 @@ void main() {
     expect(store.value, isNotNull);
   });
 
-  test('unreadable saved data starts a new home and says so', () async {
-    final h = await Harness.start(FakeBle([]), MemoryHomeStore('{not json'));
-    expect(h.home.home.lights, isEmpty);
-    expect(h.log.text, contains('Could not read saved lights'));
+  test('unreadable home stays intact until explicit restore', () async {
+    final store = MemoryHomeStore('{not json');
+    final h = Harness(FakeBle([]), store);
+    await h.vm.start();
+    expect(h.vm.statusIsError, isTrue);
+    expect(h.home.loaded, isFalse);
+    expect(store.value, '{not json');
+    final other = await Harness.start(FakeBle([]));
+    expect(await h.vm.restore(other.home.backupCode()), isTrue);
+    expect(h.home.home.netKey, other.home.home.netKey);
+  });
+
+  test('unlock and retry recovers keys and a failed restore keeps them', () async {
+    final store = _LockedStore();
+    final original = await Harness.start(FakeBle([]), store);
+    final saved = store.value;
+    final h = Harness(FakeBle([]), store);
+    store.locked = true;
+    await h.vm.start();
+    expect(h.home.loaded, isFalse);
+    store.locked = false;
+    await h.vm.start();
+    expect(h.home.home, original.home.home);
+    final other = await Harness.start(FakeBle([]));
+    store.locked = true;
+    expect(await h.vm.restore(other.home.backupCode()), isFalse);
+    expect(h.home.home, original.home.home);
+    expect(store.value, saved);
+  });
+
+  test('restoring the same backup twice preserves later reservations', () async {
+    final h = await Harness.start(FakeBle([]));
+    final code = h.home.backupCode();
+    await h.home.restore(code);
+    final sent = h.home.nextSeq();
+    await h.home.restore(code);
+    expect(h.home.nextSeq(), greaterThan(sent));
   });
 
   test('backup and restore round trip, with a SEQ margin', () async {

@@ -9,7 +9,7 @@ abstract class HomeStore {
 /// Keeps the home (which holds the network keys) in the platform keystore.
 class SecureHomeStore implements HomeStore {
   static const _key = 'luminar.home.v2';
-  final _storage = const FlutterSecureStorage();
+  final _storage = const FlutterSecureStorage(aOptions: AndroidOptions(resetOnError: false));
 
   @override
   Future<String?> load() => _storage.read(key: _key);
